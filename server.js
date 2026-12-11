@@ -16,6 +16,15 @@ const app = express();
 const PORT = process.env.PORT || 4000;
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
+// Log order API requests (method, route, and origin only; no customer data).
+// This includes OPTIONS preflight requests so MetaMask-browser CORS failures are diagnosable.
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api/orders/")) {
+    console.log(`[ORDER API] ${req.method} ${req.path} origin=${req.headers.origin || "none"}`);
+  }
+  next();
+});
+
 app.use(
   cors({
     origin: [
@@ -23,8 +32,9 @@ app.use(
       "https://www.acashmarketplace.com",
       "https://acashmarketplace.com",
     ],
-    methods: ["GET", "POST"],
+    methods: ["GET", "POST", "OPTIONS"],
     allowedHeaders: ["Content-Type"],
+    optionsSuccessStatus: 204,
   })
 );
 
