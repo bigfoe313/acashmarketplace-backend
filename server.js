@@ -302,6 +302,217 @@ async function getAliExpressCategories() {
   return categories;
 }
 
+
+/* =======================
+   GOOGLE SHEETS ORDER LEDGER + BASE USDC VERIFICATION
+   ======================= */
+const { google } = await import("googleapis");
+
+const SHEET_ID = process.env.GOOGLE_SHEET_ID;
+const SHEET_TAB = process.env.GOOGLE_SHEET_TAB || "Orders";
+const BASE_RPC_URL = process.env.BASE_RPC_URL || "https://mainnet.base.org";
+const BASE_CHAIN_ID = "0x2105";
+const USDC_BASE_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+const MERCHANT_WALLET = "0xD87af162d1b74F628fae4B592Fe5D5f56E0ca630";
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+let sheetsClientPromise;
+async function getSheetsClient() {
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || !process.env.GOOGLE_PRIVATE_KEY || !SHEET_ID) {
+    throw new Error("Google Sheets environment variables are not fully configured");
+  }
+  if (!sheetsClientPromise) {
+    const auth = new google.auth.GoogleAuth({
+      credentials: {
+        client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+        private_key: process.env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+      },
+      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+    });
+    sheetsClientPromise = auth.getClient().then(authClient =>
+      google.sheets({ version: "v4", auth: authClient })
+    );
+  }
+  return sheetsClientPromise;
+}
+
+async function readOrderRows() {
+  const sheets = await getSheetsClient();
+  const response = await sheets.spreadsheets.values.get({
+    spreadsheetId: SHEET_ID,
+    range: `${SHEET_TAB}!A:U`,
+  });
+  return response.data.values || [];
+}
+
+function moneyCents(value, fieldName) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 100000) {
+    throw new Error(`Invalid ${fieldName}`);
+  }
+  return Math.round(number * 100);
+}
+function dollars(cents) {
+  return (cents / 100).toFixed(2);
+}
+function cleanText(value, max = 500) {
+  return String(value ?? "").trim().slice(0, max);
+}
+function normalizeAddress(value) {
+  return /^0x[a-fA-F0-9]{40}$/.test(String(value || "")) ? value.toLowerCase() : "";
+}
+
+async function rpc(method, params) {
+  const response = await fetch(BASE_RPC_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  if (!response.ok) throw new Error(`Base RPC returned HTTP ${response.status}`);
+  const body = await response.json();
+  if (body.error) throw new Error(body.error.message || "Base RPC error");
+  return body.result;
+}
+
+// Confirm the spreadsheet service account can read the configured Orders tab.
+app.get("/api/orders/health", async (_req, res) => {
+  try {
+    const rows = await readOrderRows();
+    res.json({ ok: true, tab: SHEET_TAB, rows: Math.max(0, rows.length - 1) });
+  } catch (err) {
+    console.error("Google Sheets health check failed:", err.message);
+    res.status(503).json({ ok: false, error: "Google Sheets connection failed. Check Render credentials and share the sheet with the service account as Editor." });
+  }
+});
+
+// Create a durable Pending order before the customer is asked to approve USDC.
+app.post("/api/orders/pending", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const fullName = cleanText(body.fullName, 150);
+    const email = cleanText(body.email, 200);
+    const walletAddress = normalizeAddress(body.walletAddress);
+    const state = cleanText(body.state, 2).toUpperCase();
+    if (!fullName || !email || !/^\S+@\S+\.\S+$/.test(email) || !walletAddress ||
+        !cleanText(body.address, 250) || !cleanText(body.city, 100) ||
+        !/^[A-Z]{2}$/.test(state) || !cleanText(body.zip, 20)) {
+      return res.status(400).json({ error: "Enter your name, valid email, Base wallet, shipping address, city, state, and ZIP code." });
+    }
+
+    const regular = moneyCents(body.regularPrice, "regular price");
+    const discount = moneyCents(body.discountAmount, "discount");
+    const discounted = moneyCents(body.discountedPrice, "discounted price");
+    const shipping = moneyCents(body.shipping, "shipping");
+    const tax = moneyCents(body.tax, "tax");
+    const total = moneyCents(body.total, "total");
+    if (regular <= 0 || discounted <= 0 || discount > regular ||
+        regular - discount !== discounted || discounted + shipping + tax !== total || total <= 0) {
+      return res.status(400).json({ error: "Order totals do not reconcile. Refresh checkout and try again." });
+    }
+
+    const orderId = `AC-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+    const row = [
+      orderId, new Date().toISOString(), fullName, email, walletAddress,
+      cleanText(body.productId, 100), cleanText(body.productDescription, 500), 1,
+      dollars(regular), dollars(discount), dollars(discounted), dollars(shipping),
+      dollars(tax), dollars(total), "USDC on Base", "", "", "Pending",
+      "Unfulfilled", "", "Created; awaiting Base USDC payment",
+    ];
+
+    const sheets = await getSheetsClient();
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: SHEET_ID,
+      range: `${SHEET_TAB}!A:U`,
+      valueInputOption: "USER_ENTERED",
+      insertDataOption: "INSERT_ROWS",
+      requestBody: { values: [row] },
+    });
+
+    res.status(201).json({
+      orderId,
+      amountUsd: dollars(total),
+      amountBaseUnits: String(BigInt(total) * 10000n),
+      chainId: 8453,
+      usdcContract: USDC_BASE_CONTRACT,
+      merchantWallet: MERCHANT_WALLET,
+    });
+  } catch (err) {
+    console.error("Pending order creation failed:", err);
+    res.status(500).json({ error: "Unable to create order. Please try again before paying." });
+  }
+});
+
+// Verify the mined Base receipt on the server; never trust a browser-supplied tx hash alone.
+app.post("/api/orders/confirm-usdc", async (req, res) => {
+  try {
+    const orderId = cleanText(req.body?.orderId, 100);
+    const txHash = cleanText(req.body?.txHash, 66).toLowerCase();
+    const payer = normalizeAddress(req.body?.payerAddress);
+    if (!orderId || !/^0x[a-f0-9]{64}$/.test(txHash) || !payer) {
+      return res.status(400).json({ error: "Order ID, transaction hash, and payer wallet are required." });
+    }
+
+    const rows = await readOrderRows();
+    const rowIndex = rows.findIndex((row, index) => index > 0 && row[0] === orderId);
+    if (rowIndex < 1) return res.status(404).json({ error: "Order not found." });
+    const order = rows[rowIndex];
+    if (String(order[17] || "").toLowerCase() === "paid") {
+      if (String(order[16] || "").toLowerCase() === txHash) {
+        return res.json({ ok: true, orderId, status: "Paid", alreadyConfirmed: true });
+      }
+      return res.status(409).json({ error: "This order has already been paid." });
+    }
+    if (normalizeAddress(order[4]) !== payer) {
+      return res.status(400).json({ error: "Connected wallet does not match the wallet on this order." });
+    }
+    const duplicate = rows.some((row, index) => index > 0 &&
+      String(row[16] || "").toLowerCase() === txHash);
+    if (duplicate) return res.status(409).json({ error: "This transaction hash has already been used." });
+
+    const chainId = await rpc("eth_chainId", []);
+    if (String(chainId).toLowerCase() !== BASE_CHAIN_ID) {
+      return res.status(400).json({ error: "Base network verification failed." });
+    }
+    const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
+    if (!receipt) return res.status(409).json({ error: "Transaction is not yet mined. Wait briefly and retry verification." });
+    if (receipt.status !== "0x1") return res.status(400).json({ error: "The blockchain transaction failed." });
+
+    const expectedAmount = BigInt(moneyCents(order[13], "order total")) * 10000n;
+    const payerTopic = `0x${payer.slice(2).toLowerCase().padStart(64, "0")}`;
+    const merchantTopic = `0x${MERCHANT_WALLET.slice(2).toLowerCase().padStart(64, "0")}`;
+    const validTransfer = (receipt.logs || []).some(log =>
+      String(log.address || "").toLowerCase() === USDC_BASE_CONTRACT.toLowerCase() &&
+      String(log.topics?.[0] || "").toLowerCase() === TRANSFER_TOPIC &&
+      String(log.topics?.[1] || "").toLowerCase() === payerTopic &&
+      String(log.topics?.[2] || "").toLowerCase() === merchantTopic &&
+      BigInt(log.data || "0x0") === expectedAmount
+    );
+    if (!validTransfer) {
+      return res.status(400).json({ error: "No matching USDC payment to the marketplace wallet was found in this transaction." });
+    }
+
+    const sheets = await getSheetsClient();
+    const sheetRowNumber = rowIndex + 1;
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID,
+      range: `${SHEET_TAB}!O${sheetRowNumber}:R${sheetRowNumber}`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [["USDC on Base", dollars(moneyCents(order[13], "order total")), txHash, "Paid"]] },
+    });
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID,
+      range: `${SHEET_TAB}!U${sheetRowNumber}`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [[`Verified Base transaction ${txHash}`]] },
+    });
+
+    res.json({ ok: true, orderId, status: "Paid", txHash });
+  } catch (err) {
+    console.error("USDC payment verification failed:", err);
+    res.status(500).json({ error: "Payment verification could not be completed. Your order has not been marked paid." });
+  }
+});
+
 /* =======================
    API ROUTES
    ======================= */
