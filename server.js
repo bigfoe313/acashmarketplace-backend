@@ -31,6 +31,7 @@ app.use(
       "https://bigfoe313.github.io",
       "https://www.acashmarketplace.com",
       "https://acashmarketplace.com",
+      "https://acashcheckout.com",
     ],
     methods: ["GET", "POST", "OPTIONS"],
     allowedHeaders: ["Content-Type"],
