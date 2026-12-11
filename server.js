@@ -423,7 +423,7 @@ app.post("/api/orders/pending", async (req, res) => {
     await sheets.spreadsheets.values.append({
       spreadsheetId: SHEET_ID,
       range: `${SHEET_TAB}!A:U`,
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       insertDataOption: "INSERT_ROWS",
       requestBody: { values: [row] },
     });
@@ -496,13 +496,13 @@ app.post("/api/orders/confirm-usdc", async (req, res) => {
     await sheets.spreadsheets.values.update({
       spreadsheetId: SHEET_ID,
       range: `${SHEET_TAB}!O${sheetRowNumber}:R${sheetRowNumber}`,
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: { values: [["USDC on Base", dollars(moneyCents(order[13], "order total")), txHash, "Paid"]] },
     });
     await sheets.spreadsheets.values.update({
       spreadsheetId: SHEET_ID,
       range: `${SHEET_TAB}!U${sheetRowNumber}`,
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: { values: [[`Verified Base transaction ${txHash}`]] },
     });
 
