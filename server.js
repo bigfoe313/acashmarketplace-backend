@@ -219,8 +219,8 @@ async function searchAliExpress(query, categoryId = "") {
   // can otherwise place accessories (for example, smart-glasses charging cables)
   // ahead of the requested product.
   const normalizedQuery = String(query || "").toLowerCase();
-  const accessoryIntent = /\\b(charger|charging|cable|cord|adapter|case|cover|replacement|accessory|accessories|parts|strap|lens)\\b/.test(normalizedQuery);
-  const accessoryPattern = /\\b(charger|charging cable|usb cable|charging cord|adapter|replacement cable|protective case|carrying case|accessory|accessories|replacement parts)\\b/i;
+  const accessoryIntent = /\b(charger|charging|cable|cord|adapter|case|cover|replacement|accessory|accessories|parts|strap|lens)\b/.test(normalizedQuery);
+  const accessoryPattern = /\b(charger|charging cable|usb cable|charging cord|adapter|replacement cable|protective case|carrying case|accessory|accessories|replacement parts)\b/i;
   const queryTerms = normalizedQuery.match(/[a-z0-9]+/g) || [];
   const meaningfulTerms = queryTerms.filter((term) => term.length > 2);
 
