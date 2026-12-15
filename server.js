@@ -215,6 +215,29 @@ async function searchAliExpress(query, categoryId = "") {
            !secondLevel.includes("Clothing");
   });
 
+  // Improve relevance for broad searches. AliExpress sorts by sales volume, which
+  // can otherwise place accessories (for example, smart-glasses charging cables)
+  // ahead of the requested product.
+  const normalizedQuery = String(query || "").toLowerCase();
+  const accessoryIntent = /\\b(charger|charging|cable|cord|adapter|case|cover|replacement|accessory|accessories|parts|strap|lens)\\b/.test(normalizedQuery);
+  const accessoryPattern = /\\b(charger|charging cable|usb cable|charging cord|adapter|replacement cable|protective case|carrying case|accessory|accessories|replacement parts)\\b/i;
+  const queryTerms = normalizedQuery.match(/[a-z0-9]+/g) || [];
+  const meaningfulTerms = queryTerms.filter((term) => term.length > 2);
+
+  if (meaningfulTerms.length > 0) {
+    items = items
+      .map((item, index) => {
+        const title = String(item.product_title || "").toLowerCase();
+        const matchedTerms = meaningfulTerms.filter((term) => title.includes(term)).length;
+        const accessoryPenalty = !accessoryIntent && accessoryPattern.test(title) ? 100 : 0;
+        const phraseBonus = normalizedQuery.length > 3 && title.includes(normalizedQuery) ? 10 : 0;
+        return { item, index, score: matchedTerms * 10 + phraseBonus - accessoryPenalty };
+      })
+      .filter(({ item, score }) => accessoryIntent || score > -50)
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .map(({ item }) => item);
+  }
+
   const mappedProducts = await Promise.all(
     items.map(async (item) => {
       const shipping = await getShippingInfo(item);
