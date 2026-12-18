@@ -148,7 +148,7 @@ async function getSkuDetails(productId, skuId) {
     };
   } catch (err) {
     console.error("SKU API error:", err);
-    return { color: "", skuImage: "" };
+    return { color: "", skuImage: "", skuId: "" };
   }
 }
 
@@ -216,7 +216,7 @@ async function getEverydayEssentials() {
     app_signature: "placeholder",
     method: "aliexpress.affiliate.productdetail.get",
     product_ids: EVERYDAY_ESSENTIALS_PRODUCT_IDS.join(","),
-    fields: "product_id,product_title,product_main_image_url,target_sale_price,sale_price,product_detail_url,sku_id",
+    fields: "product_id,product_title,product_main_image_url,target_sale_price,sale_price,product_detail_url",
     target_currency: "USD",
     target_language: "EN",
     tracking_id: "acashmarketplace",
