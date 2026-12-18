@@ -227,14 +227,30 @@ async function getEverydayEssentials() {
 
   const response = await fetch(generateSignedUrl(params, appSecret));
   const body = await response.text();
-  if (!response.ok) throw new Error(`AliExpress product-detail API HTTP ${response.status}`);
-  const data = JSON.parse(body);
-  const detailResponse = data.aliexpress_affiliate_productdetail_get_response;
-  if (data.error_response || !detailResponse) {
-    throw new Error(data.error_response?.msg || "AliExpress product-detail API returned no detail response");
+  if (!response.ok) {
+    throw new Error(`AliExpress product-detail API HTTP ${response.status}: ${body.slice(0, 400)}`);
   }
 
-  let products = detailResponse.resp_result?.result?.products?.product || [];
+  let data;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    throw new Error(`AliExpress product-detail API returned non-JSON data: ${body.slice(0, 250)}`);
+  }
+
+  const detailResponse = data.aliexpress_affiliate_productdetail_get_response;
+  if (data.error_response || !detailResponse) {
+    const apiError = data.error_response || detailResponse?.resp_result;
+    const errorCode = apiError?.code || apiError?.error_code || "";
+    const message = apiError?.msg || apiError?.message || "AliExpress product-detail API returned no detail response";
+    throw new Error(`${errorCode ? errorCode + ": " : ""}${message}`);
+  }
+
+  let products =
+    detailResponse.resp_result?.result?.products?.product ||
+    detailResponse.result?.products?.product ||
+    detailResponse.resp_result?.products?.product ||
+    [];
   if (!Array.isArray(products)) products = products ? [products] : [];
 
   const returnedById = new Map(products.map(item => [String(item.product_id), item]));
@@ -715,8 +731,11 @@ app.get("/api/everyday-essentials", async (_req, res) => {
     const catalog = await getEverydayEssentials();
     res.json(catalog);
   } catch (err) {
-    console.error("Everyday Essentials API error:", err);
-    res.status(502).json({ error: "Unable to retrieve Everyday Essentials from AliExpress" });
+    console.error("Everyday Essentials API error:", err.message);
+    res.status(502).json({
+      error: "Unable to retrieve Everyday Essentials from AliExpress",
+      details: err.message
+    });
   }
 });
 
