@@ -112,84 +112,87 @@ async function getShippingInfo(product) {
   }
 }
 
-// --- Fetch SKU-specific details ---
+// --- Fetch SKU-specific details with one retry for transient API failures ---
 async function getSkuDetails(productId, skuId) {
   const appKey = process.env.ALIEXPRESS_APP_KEY;
   const appSecret = process.env.ALIEXPRESS_APP_SECRET;
-
   const params = {
-    app_key: appKey,
-    app_signature: "placeholder",
+    app_key: appKey, app_signature: "placeholder",
     method: "aliexpress.affiliate.product.sku.detail.get",
-    product_id: productId,
-    ship_to_country: "US",
-    target_currency: "USD",
-    target_language: "EN",
-    need_deliver_info: "No",
-    sign_method: "md5",
+    product_id: productId, ship_to_country: "US",
+    target_currency: "USD", target_language: "EN",
+    need_deliver_info: "No", sign_method: "md5",
     timestamp: Date.now().toString(),
   };
   if (skuId) params.sku_ids = skuId;
 
-  try {
-    const url = generateSignedUrl(params, appSecret);
-    const response = await fetch(url);
-    const text = await response.text();
-    const data = JSON.parse(text);
-
-    const skuInfo =
-      data.aliexpress_affiliate_product_sku_detail_get_response?.result?.result
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch(generateSignedUrl(params, appSecret));
+      const body = await response.text();
+      if (!response.ok) throw new Error(`SKU API HTTP ${response.status}`);
+      const data = JSON.parse(body);
+      if (data.error_response) {
+        const err = data.error_response;
+        throw new Error(err.msg || err.message || "AliExpress SKU lookup error");
+      }
+      const skuInfo = data.aliexpress_affiliate_product_sku_detail_get_response?.result?.result
         ?.ae_item_sku_info?.traffic_sku_info_list?.[0] || {};
-
-    return {
-      color: skuInfo.color || "",
-      skuImage: skuInfo.sku_image_link || "",
-      skuId: skuInfo.sku_id || skuInfo.skuId || "",
-    };
-  } catch (err) {
-    console.error("SKU API error:", err);
-    return { color: "", skuImage: "", skuId: "" };
+      const resolvedSkuId = skuInfo.sku_id || skuInfo.skuId || "";
+      if (resolvedSkuId) {
+        return { color: skuInfo.color || "", skuImage: skuInfo.sku_image_link || "", skuId: resolvedSkuId };
+      }
+      throw new Error("AliExpress returned no SKU identifier");
+    } catch (err) {
+      console.warn(`SKU lookup attempt ${attempt} failed for ${productId}:`, err.message);
+      if (attempt === 2) return { color: "", skuImage: "", skuId: "", lookupFailed: true };
+      await delay(350);
+    }
   }
+  return { color: "", skuImage: "", skuId: "", lookupFailed: true };
 }
 
-
-
-// --- Strict shipping lookup for curated catalog products (never assume free shipping) ---
+// --- Strict shipping lookup with one retry; missing shipping is never treated as free ---
 async function getShippingInfoStrict(product) {
-  const appSecret = process.env.ALIEXPRESS_APP_SECRET;
   const params = {
-    app_key: process.env.ALIEXPRESS_APP_KEY,
-    app_signature: "placeholder",
+    app_key: process.env.ALIEXPRESS_APP_KEY, app_signature: "placeholder",
     method: "aliexpress.affiliate.product.shipping.get",
-    product_id: product.product_id,
-    sku_id: product.sku_id,
-    ship_to_country: "US",
-    target_currency: "USD",
+    product_id: product.product_id, sku_id: product.sku_id,
+    ship_to_country: "US", target_currency: "USD",
     target_sale_price: product.target_sale_price,
-    target_language: "EN",
-    tax_rate: product.tax_rate || 0,
-    sign_method: "md5",
-    timestamp: Date.now().toString(),
+    target_language: "EN", tax_rate: product.tax_rate || 0,
+    sign_method: "md5", timestamp: Date.now().toString(),
   };
-  try {
-    const response = await fetch(generateSignedUrl(params, appSecret));
-    const body = await response.text();
-    if (!response.ok) throw new Error(`Shipping API HTTP ${response.status}`);
-    const data = JSON.parse(body);
-    const result = data.aliexpress_affiliate_product_shipping_get_response?.resp_result?.result;
-    if (!result || result.shipping_fee == null || result.shipping_fee === "") {
-      return { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch(generateSignedUrl(params, process.env.ALIEXPRESS_APP_SECRET));
+      const body = await response.text();
+      if (!response.ok) throw new Error(`Shipping API HTTP ${response.status}`);
+      const data = JSON.parse(body);
+      if (data.error_response) {
+        const err = data.error_response;
+        throw new Error(err.msg || err.message || "AliExpress shipping lookup error");
+      }
+      const result = data.aliexpress_affiliate_product_shipping_get_response?.resp_result?.result;
+      if (result && result.shipping_fee != null && result.shipping_fee !== "") {
+        return {
+          available: true, verified: true, shipping_fee: String(result.shipping_fee),
+          min_delivery_days: result.min_delivery_days ?? "N/A",
+          max_delivery_days: result.max_delivery_days ?? "N/A",
+        };
+      }
+      // A successful response with no shipping option is a confirmed lack of a quote.
+      return { available: false, verified: true, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+    } catch (err) {
+      console.warn(`Shipping lookup attempt ${attempt} failed for ${product.product_id}:`, err.message);
+      if (attempt === 2) {
+        return { available: false, verified: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+      }
+      await delay(350);
     }
-    return {
-      available: true,
-      shipping_fee: String(result.shipping_fee),
-      min_delivery_days: result.min_delivery_days ?? "N/A",
-      max_delivery_days: result.max_delivery_days ?? "N/A",
-    };
-  } catch (err) {
-    console.warn("Curated product shipping lookup failed:", product.product_id, err.message);
-    return { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
   }
+  return { available: false, verified: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
 }
 
 // Fixed AliExpress IDs selected for the Everyday Essentials homepage carousel.
@@ -225,9 +228,13 @@ async function mapWithConcurrency(items, limit, mapper) {
   return output;
 }
 
-// Five-minute in-memory cache; concurrent visitors share one refresh.
+// Keep the most recently confirmed product details across catalog refreshes.
+// Cached descriptive data may be shown during API outages, but never authorizes checkout.
 const EVERYDAY_ESSENTIALS_CACHE_TTL_MS = 5 * 60 * 1000;
 let everydayEssentialsCache = { expiresAt: 0, value: null, pending: null };
+const everydayEssentialsLastKnown = new Map();
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getEverydayEssentials() {
   const appKey = process.env.ALIEXPRESS_APP_KEY;
@@ -284,47 +291,70 @@ async function getEverydayEssentials() {
   // unconfirmed SKU/shipping data affects purchase availability, not visibility.
   const outcomes = await mapWithConcurrency(EVERYDAY_ESSENTIALS_PRODUCT_IDS, 4, async (productId) => {
     const item = returnedById.get(String(productId));
+    const previous = everydayEssentialsLastKnown.get(String(productId)) || null;
+
+    // If the product-detail API omits an ID in this response, keep its last
+    // known descriptive data. Do not infer that the listing was removed.
     if (!item) {
-      const placeholder = {
+      const fallback = previous || {
         id: String(productId), sku_id: "", title: "Everyday Essential",
-        price: null, image: "", shipping_fee: null,
-        min_delivery_days: "N/A", max_delivery_days: "N/A",
-        available: false, availability_reason: "Product details are temporarily unavailable",
-        supplier_url: `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
+        price: null, image: "", supplier_url: `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
       };
-      return { product: placeholder, unavailable: { id: productId, reason: placeholder.availability_reason } };
+      const product = {
+        ...fallback, id: String(productId), available: false,
+        shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A",
+        availability_reason: "AliExpress did not return current product details; purchase verification is pending",
+      };
+      return { product, unavailable: { id: productId, title: product.title, reason: product.availability_reason } };
     }
 
     const targetSalePrice = item.target_sale_price || item.sale_price || "";
-    const skuDetails = await getSkuDetails(item.product_id, item.sku_id || "");
-    const skuId = item.sku_id || skuDetails.skuId || "";
-    const image = item.product_main_image_url || "";
-    const title = item.product_title || "Everyday Essential";
+    const skuDetails = await getSkuDetails(item.product_id, item.sku_id || previous?.sku_id || "");
+    const skuId = item.sku_id || skuDetails.skuId || previous?.sku_id || "";
+    const image = item.product_main_image_url || previous?.image || "";
+    const title = item.product_title || previous?.title || "Everyday Essential";
+    const price = targetSalePrice
+      ? (Number(targetSalePrice) * 1.5).toFixed(2)
+      : (previous?.price ?? null);
+
+    // Save descriptive information as soon as it is returned, even if a
+    // separate shipping verification request is temporarily unsuccessful.
+    const knownDetails = {
+      id: String(productId), sku_id: skuId, title, price, image,
+      supplier_url: item.product_detail_url || previous?.supplier_url ||
+        `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
+    };
+    if (title !== "Everyday Essential" || image || price !== null) {
+      everydayEssentialsLastKnown.set(String(productId), knownDetails);
+    }
 
     let unavailableReason = "";
-    let shipping = { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+    let shipping = { available: false, verified: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
 
-    if (!title || !image || !targetSalePrice) {
-      unavailableReason = "Product price or image details are temporarily unavailable";
+    if (!image || !price || !Number.isFinite(Number(price))) {
+      unavailableReason = "Current product price or image could not be verified";
     } else if (!skuId) {
-      unavailableReason = "Product option could not be confirmed";
+      unavailableReason = "Current product option could not be verified";
     } else {
       shipping = await getShippingInfoStrict({
         product_id: item.product_id, sku_id: skuId,
-        target_sale_price: targetSalePrice, tax_rate: item.tax_rate || 0,
+        target_sale_price: targetSalePrice || String(Number(price) / 1.5),
+        tax_rate: item.tax_rate || 0,
       });
-      if (!shipping.available) unavailableReason = "Shipping cost could not be confirmed for delivery to the United States";
+      if (!shipping.available) {
+        unavailableReason = shipping.verified
+          ? "No U.S. shipping option was returned for this product option"
+          : "U.S. shipping verification is temporarily unavailable; please retry";
+      }
     }
 
     const product = {
-      id: String(item.product_id), sku_id: String(skuId), title,
-      price: targetSalePrice ? (Number(targetSalePrice) * 1.5).toFixed(2) : null,
-      image, shipping_fee: shipping.available ? shipping.shipping_fee : null,
+      ...knownDetails,
+      shipping_fee: shipping.available ? shipping.shipping_fee : null,
       min_delivery_days: shipping.available ? shipping.min_delivery_days : "N/A",
       max_delivery_days: shipping.available ? shipping.max_delivery_days : "N/A",
-      available: !unavailableReason,
-      availability_reason: unavailableReason || "",
-      supplier_url: item.product_detail_url || `https://www.aliexpress.us/item/${item.product_id}.html?gatewayAdapt=glo2usa`,
+      available: !unavailableReason && shipping.available,
+      availability_reason: unavailableReason,
     };
     return {
       product,
