@@ -122,7 +122,6 @@ async function getSkuDetails(productId, skuId) {
     app_signature: "placeholder",
     method: "aliexpress.affiliate.product.sku.detail.get",
     product_id: productId,
-    sku_ids: skuId,
     ship_to_country: "US",
     target_currency: "USD",
     target_language: "EN",
@@ -130,6 +129,7 @@ async function getSkuDetails(productId, skuId) {
     sign_method: "md5",
     timestamp: Date.now().toString(),
   };
+  if (skuId) params.sku_ids = skuId;
 
   try {
     const url = generateSignedUrl(params, appSecret);
@@ -144,11 +144,146 @@ async function getSkuDetails(productId, skuId) {
     return {
       color: skuInfo.color || "",
       skuImage: skuInfo.sku_image_link || "",
+      skuId: skuInfo.sku_id || skuInfo.skuId || "",
     };
   } catch (err) {
     console.error("SKU API error:", err);
     return { color: "", skuImage: "" };
   }
+}
+
+
+
+// --- Strict shipping lookup for curated catalog products (never assume free shipping) ---
+async function getShippingInfoStrict(product) {
+  const appSecret = process.env.ALIEXPRESS_APP_SECRET;
+  const params = {
+    app_key: process.env.ALIEXPRESS_APP_KEY,
+    app_signature: "placeholder",
+    method: "aliexpress.affiliate.product.shipping.get",
+    product_id: product.product_id,
+    sku_id: product.sku_id,
+    ship_to_country: "US",
+    target_currency: "USD",
+    target_sale_price: product.target_sale_price,
+    target_language: "EN",
+    tax_rate: product.tax_rate || 0,
+    sign_method: "md5",
+    timestamp: Date.now().toString(),
+  };
+  try {
+    const response = await fetch(generateSignedUrl(params, appSecret));
+    const body = await response.text();
+    if (!response.ok) throw new Error(`Shipping API HTTP ${response.status}`);
+    const data = JSON.parse(body);
+    const result = data.aliexpress_affiliate_product_shipping_get_response?.resp_result?.result;
+    if (!result || result.shipping_fee == null || result.shipping_fee === "") {
+      return { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+    }
+    return {
+      available: true,
+      shipping_fee: String(result.shipping_fee),
+      min_delivery_days: result.min_delivery_days ?? "N/A",
+      max_delivery_days: result.max_delivery_days ?? "N/A",
+    };
+  } catch (err) {
+    console.warn("Curated product shipping lookup failed:", product.product_id, err.message);
+    return { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+  }
+}
+
+// Fixed AliExpress IDs selected for the Everyday Essentials homepage carousel.
+const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
+  "3256812382161250",
+  "3256813386184499",
+  "3256812390960428",
+  "3256812391580864",
+  "3256812934185718",
+  "3256811735544073",
+  "3256813169786507",
+  "3256813136336545",
+  "3256808609409132",
+  "3256813282704190"
+];
+
+async function getEverydayEssentials() {
+  const appKey = process.env.ALIEXPRESS_APP_KEY;
+  const appSecret = process.env.ALIEXPRESS_APP_SECRET;
+  if (!appKey || !appSecret) throw new Error("AliExpress credentials missing");
+
+  const params = {
+    app_key: appKey,
+    app_signature: "placeholder",
+    method: "aliexpress.affiliate.productdetail.get",
+    product_ids: EVERYDAY_ESSENTIALS_PRODUCT_IDS.join(","),
+    fields: "product_id,product_title,product_main_image_url,target_sale_price,sale_price,product_detail_url,sku_id",
+    target_currency: "USD",
+    target_language: "EN",
+    tracking_id: "acashmarketplace",
+    country: "US",
+    sign_method: "md5",
+    timestamp: Date.now().toString(),
+  };
+
+  const response = await fetch(generateSignedUrl(params, appSecret));
+  const body = await response.text();
+  if (!response.ok) throw new Error(`AliExpress product-detail API HTTP ${response.status}`);
+  const data = JSON.parse(body);
+  const detailResponse = data.aliexpress_affiliate_productdetail_get_response;
+  if (data.error_response || !detailResponse) {
+    throw new Error(data.error_response?.msg || "AliExpress product-detail API returned no detail response");
+  }
+
+  let products = detailResponse.resp_result?.result?.products?.product || [];
+  if (!Array.isArray(products)) products = products ? [products] : [];
+
+  const returnedById = new Map(products.map(item => [String(item.product_id), item]));
+  const results = [];
+  const unavailable = [];
+
+  for (const productId of EVERYDAY_ESSENTIALS_PRODUCT_IDS) {
+    const item = returnedById.get(String(productId));
+    if (!item) {
+      unavailable.push({ id: productId, reason: "AliExpress did not return this product ID" });
+      continue;
+    }
+
+    const skuDetails = await getSkuDetails(item.product_id, item.sku_id || "");
+    const skuId = item.sku_id || skuDetails.skuId;
+    const targetSalePrice = item.target_sale_price || item.sale_price;
+    const image = item.product_main_image_url;
+
+    if (!item.product_title || !image || !targetSalePrice || !skuId) {
+      unavailable.push({ id: productId, title: item.product_title || "", reason: "Product detail or default SKU information was incomplete" });
+      continue;
+    }
+
+    const shipping = await getShippingInfoStrict({
+      product_id: item.product_id,
+      sku_id: skuId,
+      target_sale_price: targetSalePrice,
+      tax_rate: item.tax_rate || 0,
+    });
+
+    if (!shipping.available) {
+      unavailable.push({ id: productId, title: item.product_title, reason: "Shipping cost could not be confirmed for delivery to the United States" });
+      continue;
+    }
+
+    results.push({
+      id: String(item.product_id),
+      sku_id: String(skuId),
+      title: item.product_title,
+      price: (Number(targetSalePrice) * 1.5).toFixed(2),
+      image,
+      shipping_fee: shipping.shipping_fee,
+      min_delivery_days: shipping.min_delivery_days,
+      max_delivery_days: shipping.max_delivery_days,
+      supplier_url: item.product_detail_url || `https://www.aliexpress.us/item/${item.product_id}.html?gatewayAdapt=glo2usa`,
+    });
+  }
+
+  return { results, unavailable, requested: EVERYDAY_ESSENTIALS_PRODUCT_IDS.length };
 }
 
 // --- AliExpress search ---
@@ -571,6 +706,17 @@ app.get("/api/search", async (req, res) => {
   } catch (err) {
     console.error("API Error:", err);
     res.status(500).json({ error: "Failed to fetch products" });
+  }
+});
+
+// Retrieve the fixed Everyday Essentials catalog using AliExpress product IDs.
+app.get("/api/everyday-essentials", async (_req, res) => {
+  try {
+    const catalog = await getEverydayEssentials();
+    res.json(catalog);
+  } catch (err) {
+    console.error("Everyday Essentials API error:", err);
+    res.status(502).json({ error: "Unable to retrieve Everyday Essentials from AliExpress" });
   }
 });
 
