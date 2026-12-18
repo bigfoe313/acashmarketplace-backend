@@ -220,6 +220,18 @@ const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
   "3256813282704190": "1.99",
 };
 
+// Product-specific delivery estimates used independently for missing API min/max values.
+const EVERYDAY_ESSENTIALS_FALLBACK_DELIVERY = {
+  "3256812382161250": { min: "4", max: "13" },
+  "3256812390960428": { min: "4", max: "13" },
+  "3256812391580864": { min: "4", max: "13" },
+  "3256812934185718": { min: "5", max: "12" },
+  "3256811735544073": { min: "11", max: "20" },
+  "3256813136336545": { min: "12", max: "22" },
+  "3256808609409132": { min: "11", max: "20" },
+  "3256813282704190": { min: "11", max: "20" },
+};
+
 // Run several product checks at once while limiting concurrent AliExpress requests.
 async function mapWithConcurrency(items, limit, mapper) {
   const output = new Array(items.length);
@@ -373,14 +385,27 @@ async function getEverydayEssentials() {
       }
     }
 
+    const fallbackDelivery = EVERYDAY_ESSENTIALS_FALLBACK_DELIVERY[String(productId)] || {};
+    const minDeliveryDays = shipping.available && shipping.min_delivery_days !== "N/A" && shipping.min_delivery_days != null
+      ? String(shipping.min_delivery_days)
+      : (fallbackDelivery.min || "N/A");
+    const maxDeliveryDays = shipping.available && shipping.max_delivery_days !== "N/A" && shipping.max_delivery_days != null
+      ? String(shipping.max_delivery_days)
+      : (fallbackDelivery.max || "N/A");
+
     const product = {
       ...knownDetails,
       shipping_fee: shipping.available ? shipping.shipping_fee : null,
-      min_delivery_days: shipping.available ? shipping.min_delivery_days : "N/A",
-      max_delivery_days: shipping.available ? shipping.max_delivery_days : "N/A",
+      min_delivery_days: minDeliveryDays,
+      max_delivery_days: maxDeliveryDays,
       available: !unavailableReason && shipping.available,
       availability_reason: unavailableReason,
       shipping_fee_source: shipping.source || (shipping.available ? "aliexpress_api" : null),
+      delivery_estimate_source: (
+        shipping.available &&
+        shipping.min_delivery_days !== "N/A" && shipping.min_delivery_days != null &&
+        shipping.max_delivery_days !== "N/A" && shipping.max_delivery_days != null
+      ) ? "aliexpress_api" : "configured_fallback",
     };
     return {
       product,
