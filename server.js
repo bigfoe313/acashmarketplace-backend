@@ -206,6 +206,29 @@ const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
   "3256813282704190"
 ];
 
+// Run several product checks at once while limiting concurrent AliExpress requests.
+async function mapWithConcurrency(items, limit, mapper) {
+  const output = new Array(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      try {
+        output[index] = await mapper(items[index]);
+      } catch (error) {
+        output[index] = { unavailable: { id: items[index], reason: `Product lookup failed: ${error.message || "Unknown error"}` } };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return output;
+}
+
+// Five-minute in-memory cache; concurrent visitors share one refresh.
+const EVERYDAY_ESSENTIALS_CACHE_TTL_MS = 5 * 60 * 1000;
+let everydayEssentialsCache = { expiresAt: 0, value: null, pending: null };
+
 async function getEverydayEssentials() {
   const appKey = process.env.ALIEXPRESS_APP_KEY;
   const appSecret = process.env.ALIEXPRESS_APP_SECRET;
@@ -257,12 +280,10 @@ async function getEverydayEssentials() {
   const results = [];
   const unavailable = [];
 
-  for (const productId of EVERYDAY_ESSENTIALS_PRODUCT_IDS) {
+  // Process product checks concurrently with a bounded worker pool.
+  const outcomes = await mapWithConcurrency(EVERYDAY_ESSENTIALS_PRODUCT_IDS, 4, async (productId) => {
     const item = returnedById.get(String(productId));
-    if (!item) {
-      unavailable.push({ id: productId, reason: "AliExpress did not return this product ID" });
-      continue;
-    }
+    if (!item) return { unavailable: { id: productId, reason: "AliExpress did not return this product ID" } };
 
     const skuDetails = await getSkuDetails(item.product_id, item.sku_id || "");
     const skuId = item.sku_id || skuDetails.skuId;
@@ -270,35 +291,30 @@ async function getEverydayEssentials() {
     const image = item.product_main_image_url;
 
     if (!item.product_title || !image || !targetSalePrice || !skuId) {
-      unavailable.push({ id: productId, title: item.product_title || "", reason: "Product detail or default SKU information was incomplete" });
-      continue;
+      return { unavailable: { id: productId, title: item.product_title || "", reason: "Product detail or default SKU information was incomplete" } };
     }
 
     const shipping = await getShippingInfoStrict({
-      product_id: item.product_id,
-      sku_id: skuId,
-      target_sale_price: targetSalePrice,
-      tax_rate: item.tax_rate || 0,
+      product_id: item.product_id, sku_id: skuId,
+      target_sale_price: targetSalePrice, tax_rate: item.tax_rate || 0,
     });
-
     if (!shipping.available) {
-      unavailable.push({ id: productId, title: item.product_title, reason: "Shipping cost could not be confirmed for delivery to the United States" });
-      continue;
+      return { unavailable: { id: productId, title: item.product_title, reason: "Shipping cost could not be confirmed for delivery to the United States" } };
     }
 
-    results.push({
-      id: String(item.product_id),
-      sku_id: String(skuId),
-      title: item.product_title,
-      price: (Number(targetSalePrice) * 1.5).toFixed(2),
-      image,
-      shipping_fee: shipping.shipping_fee,
-      min_delivery_days: shipping.min_delivery_days,
+    return { product: {
+      id: String(item.product_id), sku_id: String(skuId), title: item.product_title,
+      price: (Number(targetSalePrice) * 1.5).toFixed(2), image,
+      shipping_fee: shipping.shipping_fee, min_delivery_days: shipping.min_delivery_days,
       max_delivery_days: shipping.max_delivery_days,
       supplier_url: item.product_detail_url || `https://www.aliexpress.us/item/${item.product_id}.html?gatewayAdapt=glo2usa`,
-    });
-  }
+    }};
+  });
 
+  for (const outcome of outcomes) {
+    if (outcome?.product) results.push(outcome.product);
+    if (outcome?.unavailable) unavailable.push(outcome.unavailable);
+  }
   return { results, unavailable, requested: EVERYDAY_ESSENTIALS_PRODUCT_IDS.length };
 }
 
@@ -728,14 +744,28 @@ app.get("/api/search", async (req, res) => {
 // Retrieve the fixed Everyday Essentials catalog using AliExpress product IDs.
 app.get("/api/everyday-essentials", async (_req, res) => {
   try {
-    const catalog = await getEverydayEssentials();
+    const now = Date.now();
+    if (everydayEssentialsCache.value && everydayEssentialsCache.expiresAt > now) {
+      res.set("Cache-Control", "public, max-age=60");
+      return res.json(everydayEssentialsCache.value);
+    }
+    if (!everydayEssentialsCache.pending) {
+      everydayEssentialsCache.pending = getEverydayEssentials()
+        .then(catalog => {
+          everydayEssentialsCache = { value: catalog, expiresAt: Date.now() + EVERYDAY_ESSENTIALS_CACHE_TTL_MS, pending: null };
+          return catalog;
+        })
+        .catch(error => {
+          everydayEssentialsCache.pending = null;
+          throw error;
+        });
+    }
+    const catalog = await everydayEssentialsCache.pending;
+    res.set("Cache-Control", "public, max-age=60");
     res.json(catalog);
   } catch (err) {
     console.error("Everyday Essentials API error:", err.message);
-    res.status(502).json({
-      error: "Unable to retrieve Everyday Essentials from AliExpress",
-      details: err.message
-    });
+    res.status(502).json({ error: "Unable to retrieve Everyday Essentials from AliExpress", details: err.message });
   }
 });
 
