@@ -204,8 +204,14 @@ const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
   "3256811735544073",
   "3256813136336545",
   "3256808609409132",
-  "3256813282704190"
+  "3256813282704190",
+  "3256811930742199"
 ];
+
+// Use the operator-supplied image for this specific Everyday Essentials listing.
+const EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES = {
+  "3256811930742199": "https://ae-pic-a1.aliexpress-media.com/kf/S0f9ad42e38d84f588acca7ed230a7054f.jpg",
+};
 
 // Product-specific fallback shipping amounts approved by the marketplace operator.
 // These are used only when the live AliExpress shipping API provides no usable quote.
@@ -218,6 +224,7 @@ const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
   "3256813136336545": "1.99",
   "3256808609409132": "1.99",
   "3256813282704190": "1.99",
+  "3256811930742199": "1.99",
 };
 
 // Product-specific delivery estimates used independently for missing API min/max values.
@@ -230,6 +237,7 @@ const EVERYDAY_ESSENTIALS_FALLBACK_DELIVERY = {
   "3256813136336545": { min: "12", max: "22" },
   "3256808609409132": { min: "11", max: "20" },
   "3256813282704190": { min: "11", max: "20" },
+  "3256811930742199": { min: "12", max: "22" },
 };
 
 // Run several product checks at once while limiting concurrent AliExpress requests.
@@ -321,10 +329,12 @@ async function getEverydayEssentials() {
     if (!item) {
       const fallback = previous || {
         id: String(productId), sku_id: "", title: "Everyday Essential",
-        price: null, image: "", supplier_url: `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
+        price: null, image: EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES[String(productId)] || "", supplier_url: `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
       };
       const product = {
-        ...fallback, id: String(productId), available: false,
+        ...fallback, id: String(productId),
+        image: EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES[String(productId)] || fallback.image,
+        available: false,
         shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A",
         availability_reason: "AliExpress did not return current product details; purchase verification is pending",
       };
@@ -334,7 +344,7 @@ async function getEverydayEssentials() {
     const targetSalePrice = item.target_sale_price || item.sale_price || "";
     const skuDetails = await getSkuDetails(item.product_id, item.sku_id || previous?.sku_id || "");
     const skuId = item.sku_id || skuDetails.skuId || previous?.sku_id || "";
-    const image = item.product_main_image_url || previous?.image || "";
+    const image = EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES[String(productId)] || item.product_main_image_url || previous?.image || "";
     const title = item.product_title || previous?.title || "Everyday Essential";
     const price = targetSalePrice
       ? (Number(targetSalePrice) * 1.5).toFixed(2)
