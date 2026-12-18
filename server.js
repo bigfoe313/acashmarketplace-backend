@@ -280,35 +280,56 @@ async function getEverydayEssentials() {
   const results = [];
   const unavailable = [];
 
-  // Process product checks concurrently with a bounded worker pool.
+  // Always return one catalog entry per curated ID. Missing or temporarily
+  // unconfirmed SKU/shipping data affects purchase availability, not visibility.
   const outcomes = await mapWithConcurrency(EVERYDAY_ESSENTIALS_PRODUCT_IDS, 4, async (productId) => {
     const item = returnedById.get(String(productId));
-    if (!item) return { unavailable: { id: productId, reason: "AliExpress did not return this product ID" } };
+    if (!item) {
+      const placeholder = {
+        id: String(productId), sku_id: "", title: "Everyday Essential",
+        price: null, image: "", shipping_fee: null,
+        min_delivery_days: "N/A", max_delivery_days: "N/A",
+        available: false, availability_reason: "Product details are temporarily unavailable",
+        supplier_url: `https://www.aliexpress.us/item/${productId}.html?gatewayAdapt=glo2usa`,
+      };
+      return { product: placeholder, unavailable: { id: productId, reason: placeholder.availability_reason } };
+    }
 
+    const targetSalePrice = item.target_sale_price || item.sale_price || "";
     const skuDetails = await getSkuDetails(item.product_id, item.sku_id || "");
-    const skuId = item.sku_id || skuDetails.skuId;
-    const targetSalePrice = item.target_sale_price || item.sale_price;
-    const image = item.product_main_image_url;
+    const skuId = item.sku_id || skuDetails.skuId || "";
+    const image = item.product_main_image_url || "";
+    const title = item.product_title || "Everyday Essential";
 
-    if (!item.product_title || !image || !targetSalePrice || !skuId) {
-      return { unavailable: { id: productId, title: item.product_title || "", reason: "Product detail or default SKU information was incomplete" } };
+    let unavailableReason = "";
+    let shipping = { available: false, shipping_fee: null, min_delivery_days: "N/A", max_delivery_days: "N/A" };
+
+    if (!title || !image || !targetSalePrice) {
+      unavailableReason = "Product price or image details are temporarily unavailable";
+    } else if (!skuId) {
+      unavailableReason = "Product option could not be confirmed";
+    } else {
+      shipping = await getShippingInfoStrict({
+        product_id: item.product_id, sku_id: skuId,
+        target_sale_price: targetSalePrice, tax_rate: item.tax_rate || 0,
+      });
+      if (!shipping.available) unavailableReason = "Shipping cost could not be confirmed for delivery to the United States";
     }
 
-    const shipping = await getShippingInfoStrict({
-      product_id: item.product_id, sku_id: skuId,
-      target_sale_price: targetSalePrice, tax_rate: item.tax_rate || 0,
-    });
-    if (!shipping.available) {
-      return { unavailable: { id: productId, title: item.product_title, reason: "Shipping cost could not be confirmed for delivery to the United States" } };
-    }
-
-    return { product: {
-      id: String(item.product_id), sku_id: String(skuId), title: item.product_title,
-      price: (Number(targetSalePrice) * 1.5).toFixed(2), image,
-      shipping_fee: shipping.shipping_fee, min_delivery_days: shipping.min_delivery_days,
-      max_delivery_days: shipping.max_delivery_days,
+    const product = {
+      id: String(item.product_id), sku_id: String(skuId), title,
+      price: targetSalePrice ? (Number(targetSalePrice) * 1.5).toFixed(2) : null,
+      image, shipping_fee: shipping.available ? shipping.shipping_fee : null,
+      min_delivery_days: shipping.available ? shipping.min_delivery_days : "N/A",
+      max_delivery_days: shipping.available ? shipping.max_delivery_days : "N/A",
+      available: !unavailableReason,
+      availability_reason: unavailableReason || "",
       supplier_url: item.product_detail_url || `https://www.aliexpress.us/item/${item.product_id}.html?gatewayAdapt=glo2usa`,
-    }};
+    };
+    return {
+      product,
+      ...(unavailableReason ? { unavailable: { id: productId, title, reason: unavailableReason } } : {}),
+    };
   });
 
   for (const outcome of outcomes) {
