@@ -210,7 +210,7 @@ const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
 
 // Use the operator-supplied image for this specific Everyday Essentials listing.
 const EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES = {
-  "3256811930742199": "https://ae-pic-a1.aliexpress-media.com/kf/S0f9ad42e38d84f588acca7ed230a7054f.jpg",
+  "3256811930742199": "https://ae-pic-a1.aliexpress-media.com/kf/Sedcf5cced7ac46259cfd8e96e7f73c9dz.jpg_220x220q75.jpg",
 };
 
 // Product-specific fallback shipping amounts approved by the marketplace operator.
