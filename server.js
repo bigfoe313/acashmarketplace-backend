@@ -198,16 +198,27 @@ async function getShippingInfoStrict(product) {
 // Fixed AliExpress IDs selected for the Everyday Essentials homepage carousel.
 const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
   "3256812382161250",
-  "3256813386184499",
   "3256812390960428",
   "3256812391580864",
   "3256812934185718",
   "3256811735544073",
-  "3256813169786507",
   "3256813136336545",
   "3256808609409132",
   "3256813282704190"
 ];
+
+// Product-specific fallback shipping amounts approved by the marketplace operator.
+// These are used only when the live AliExpress shipping API provides no usable quote.
+const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
+  "3256812382161250": "2.99",
+  "3256812390960428": "2.99",
+  "3256812391580864": "2.99",
+  "3256812934185718": "0.00",
+  "3256811735544073": "0.00",
+  "3256813136336545": "1.99",
+  "3256808609409132": "1.99",
+  "3256813282704190": "1.99",
+};
 
 // Run several product checks at once while limiting concurrent AliExpress requests.
 async function mapWithConcurrency(items, limit, mapper) {
@@ -342,9 +353,23 @@ async function getEverydayEssentials() {
         tax_rate: item.tax_rate || 0,
       });
       if (!shipping.available) {
-        unavailableReason = shipping.verified
-          ? "No U.S. shipping option was returned for this product option"
-          : "U.S. shipping verification is temporarily unavailable; please retry";
+        const fallbackFee = EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING[String(productId)];
+        if (fallbackFee !== undefined) {
+          // A configured operator-approved fee is the fallback when AliExpress
+          // returns no quote or its shipping lookup is temporarily unavailable.
+          shipping = {
+            available: true,
+            verified: false,
+            shipping_fee: fallbackFee,
+            min_delivery_days: "N/A",
+            max_delivery_days: "N/A",
+            source: "configured_fallback",
+          };
+        } else {
+          unavailableReason = shipping.verified
+            ? "No U.S. shipping option was returned for this product option"
+            : "U.S. shipping verification is temporarily unavailable; please retry";
+        }
       }
     }
 
@@ -355,6 +380,7 @@ async function getEverydayEssentials() {
       max_delivery_days: shipping.available ? shipping.max_delivery_days : "N/A",
       available: !unavailableReason && shipping.available,
       availability_reason: unavailableReason,
+      shipping_fee_source: shipping.source || (shipping.available ? "aliexpress_api" : null),
     };
     return {
       product,
