@@ -202,16 +202,11 @@ const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
   "3256812391580864",
   "3256812934185718",
   "3256811735544073",
-  "3256813136336545",
-  "3256808609409132",
-  "3256813282704190",
-  "3256811930742199",
   "3256813167798253"
 ];
 
 // Use the operator-supplied image for this specific Everyday Essentials listing.
 const EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES = {
-  "3256811930742199": "https://ae-pic-a1.aliexpress-media.com/kf/Sedcf5cced7ac46259cfd8e96e7f73c9dz.jpg_220x220q75.jpg",
 };
 
 // Product-specific fallback shipping amounts approved by the marketplace operator.
@@ -222,9 +217,6 @@ const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
   "3256812391580864": "2.99",
   "3256812934185718": "0.00",
   "3256811735544073": "0.00",
-  "3256813136336545": "1.99",
-  "3256808609409132": "1.99",
-  "3256813282704190": "1.99",
   "3256811930742199": "1.99",
   "3256813167798253": "1.99",
 };
@@ -236,10 +228,6 @@ const EVERYDAY_ESSENTIALS_FALLBACK_DELIVERY = {
   "3256812391580864": { min: "4", max: "13" },
   "3256812934185718": { min: "5", max: "12" },
   "3256811735544073": { min: "11", max: "20" },
-  "3256813136336545": { min: "12", max: "22" },
-  "3256808609409132": { min: "11", max: "20" },
-  "3256813282704190": { min: "11", max: "20" },
-  "3256811930742199": { min: "12", max: "22" },
   "3256813167798253": { min: "14", max: "20" },
 };
 
