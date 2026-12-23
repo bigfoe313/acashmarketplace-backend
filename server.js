@@ -201,6 +201,7 @@ const EVERYDAY_ESSENTIALS_PRODUCT_IDS = [
   "3256813640284657",
   "3256812390960428",
   "3256812391580864",
+  "3256812374007076",
   "3256812934185718",
   "3256813379510490",
   "3256813167798253"
@@ -214,6 +215,7 @@ const EVERYDAY_ESSENTIALS_IMAGE_OVERRIDES = {
 // These are used only when the live AliExpress shipping API provides no usable quote.
 const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
   "3256812382161250": "2.99",
+  "3256812374007076": "0.00",
   "3256813379510490": "2.99",
   "3256813640284657": "2.99",
   "3256812390960428": "2.99",
@@ -225,6 +227,7 @@ const EVERYDAY_ESSENTIALS_FALLBACK_SHIPPING = {
 // Product-specific delivery estimates used independently for missing API min/max values.
 const EVERYDAY_ESSENTIALS_FALLBACK_DELIVERY = {
   "3256812382161250": { min: "4", max: "13" },
+  "3256812374007076": { min: "6", max: "15" },
   "3256813379510490": { min: "6", max: "13" },
   "3256813640284657": { min: "6", max: "13" },
   "3256812390960428": { min: "4", max: "13" },
